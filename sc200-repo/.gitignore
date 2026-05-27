@@ -1,0 +1,32 @@
+# Credenciales y tokens
+*.env
+.env*
+secrets.json
+credentials.json
+*_token.txt
+*_key.txt
+
+# Capturas de pantalla con información sensible
+# (sube las capturas manualmente revisando que no tengan IPs reales,
+# nombres de usuarios reales, o datos de tu entorno)
+
+# Archivos temporales
+*.tmp
+*.bak
+*.log
+~$*
+
+# macOS
+.DS_Store
+
+# Windows
+Thumbs.db
+desktop.ini
+
+# VS Code
+.vscode/
+*.code-workspace
+
+# Directorios de trabajo temporal
+scratch/
+temp/

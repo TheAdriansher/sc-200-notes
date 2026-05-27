@@ -1,0 +1,63 @@
+// ============================================================
+// Transferencia Inusual de Datos (Posible Exfiltración)
+// ============================================================
+// Tabla(s) : DeviceNetworkEvents, CloudAppEvents, OfficeActivity
+// MITRE    : T1041 — Exfiltration Over C2 Channel
+//            T1567 — Exfiltration Over Web Service
+// Táctica  : Exfiltración (TA0010)
+// Autor    : SC-200 Study Repo
+//
+// Descripción:
+//   Detecta transferencias de datos inusualmente grandes,
+//   conexiones a servicios de almacenamiento en la nube no
+//   autorizados, o uso de herramientas de transferencia
+//   como curl/wget para exfiltrar datos.
+// ============================================================
+
+// ── Query 1: Volumen de red inusual por endpoint ──
+DeviceNetworkEvents
+| where TimeGenerated > ago(1d)
+| where ActionType == "ConnectionSuccess"
+| summarize
+    TotalBytesSent = sum(SentBytes),
+    TotalBytesReceived = sum(ReceivedBytes),
+    UniqueRemoteIPs = dcount(RemoteIP),
+    UniqueRemotePorts = dcount(RemotePort)
+    by DeviceName, bin(TimeGenerated, 1h)
+| extend TotalMB = TotalBytesSent / (1024 * 1024)
+| where TotalMB > 500  // Ajustar umbral según entorno (>500 MB/hora)
+| order by TotalMB desc
+
+// ── Query 2: Conexiones a servicios cloud de almacenamiento no corporativos ──
+DeviceNetworkEvents
+| where TimeGenerated > ago(7d)
+| where ActionType == "ConnectionSuccess"
+| where RemoteUrl has_any (
+    "drive.google.com", "dropbox.com", "mega.nz",
+    "wetransfer.com", "sendspace.com", "anonfiles.com",
+    "gofile.io", "filebin.net"
+)
+// Ajusta con los dominios cloud permitidos en tu organización
+| where RemoteUrl !has "sharepoint.com" and RemoteUrl !has "onedrive.live.com"
+| project
+    TimeGenerated,
+    DeviceName,
+    AccountName = InitiatingProcessAccountName,
+    RemoteUrl,
+    SentBytes,
+    InitiatingProcessFileName,
+    InitiatingProcessCommandLine
+| order by SentBytes desc
+
+// ── Query 3: Archivos comprimidos creados justo antes de una conexión de red ──
+// let ZipCreations = DeviceFileEvents
+// | where TimeGenerated > ago(1d)
+// | where ActionType == "FileCreated"
+// | where FileName has_any (".zip", ".rar", ".7z", ".tar", ".gz")
+// | project ZipTime = TimeGenerated, DeviceId, ZipFile = FileName;
+// DeviceNetworkEvents
+// | where TimeGenerated > ago(1d)
+// | where SentBytes > 10000000  // > 10 MB enviados
+// | join kind=inner ZipCreations on DeviceId
+// | where TimeGenerated between (ZipTime .. (ZipTime + 15m))
+// | project TimeGenerated, DeviceName, ZipFile, RemoteUrl, SentBytes

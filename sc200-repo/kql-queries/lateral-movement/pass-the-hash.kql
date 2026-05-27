@@ -1,0 +1,61 @@
+// ============================================================
+// Detección de Pass-the-Hash (PtH)
+// ============================================================
+// Tabla(s) : SecurityEvent, DeviceLogonEvents
+// MITRE    : T1550.002 — Use Alternate Authentication Material: PtH
+// Táctica  : Movimiento Lateral (TA0008)
+// Autor    : SC-200 Study Repo
+//
+// Descripción:
+//   Pass-the-Hash permite autenticarse usando el hash NTLM sin
+//   conocer la contraseña en texto claro. Señales típicas:
+//   logon type 3 (red) con autenticación NTLM desde proceso
+//   inusual, sin contraseña válida en el origen.
+// ============================================================
+
+// ── Query 1: Logon NTLM tipo 3 sin Kerberos (señal de PtH) ──
+SecurityEvent
+| where TimeGenerated > ago(7d)
+| where EventID == 4624  // Logon exitoso
+| where LogonType == 3   // Logon de red
+| where AuthenticationPackageName == "NTLM"
+| where WorkstationName != TargetServerName  // Lateral, no local
+// Excluir cuentas de servicio conocidas y ANONYMOUS
+| where TargetUserName !endswith "$"
+| where TargetUserName != "ANONYMOUS LOGON"
+| summarize
+    Count = count(),
+    Targets = make_set(TargetServerName),
+    SourceIPs = make_set(IpAddress)
+    by TargetUserName, WorkstationName, bin(TimeGenerated, 1h)
+| where Count > 3 or array_length(Targets) > 2
+| order by Count desc
+
+// ── Query 2: Logon remoto desde proceso inusual (Defender for Endpoint) ──
+DeviceLogonEvents
+| where TimeGenerated > ago(7d)
+| where ActionType == "LogonSuccess"
+| where LogonType == "Network"
+| where Protocol == "Ntlm"
+| where InitiatingProcessFileName !in~ (
+    "lsass.exe", "services.exe", "wininit.exe",
+    "svchost.exe", "msiexec.exe"
+)
+| project
+    TimeGenerated,
+    DeviceName,
+    AccountName,
+    RemoteIPType,
+    RemoteIP = RemoteIPAddress,
+    InitiatingProcessFileName,
+    InitiatingProcessCommandLine
+| order by TimeGenerated desc
+
+// ── Query 3: Mimikatz / herramientas de dumping de credenciales ──
+// DeviceProcessEvents
+// | where TimeGenerated > ago(7d)
+// | where ProcessCommandLine has_any (
+//     "sekurlsa", "lsadump", "kerberos", "mimikatz",
+//     "procdump", "lsass", "comsvcs.dll"
+// )
+// | project TimeGenerated, DeviceName, AccountName, ProcessCommandLine, SHA256

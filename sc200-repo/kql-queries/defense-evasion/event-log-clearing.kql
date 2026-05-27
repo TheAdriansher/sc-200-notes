@@ -1,0 +1,54 @@
+// ============================================================
+// Borrado de Logs de Eventos de Windows
+// ============================================================
+// Tabla(s) : SecurityEvent, DeviceEvents
+// MITRE    : T1070.001 — Indicator Removal: Clear Windows Event Logs
+// Táctica  : Evasión de Defensa (TA0005)
+// Autor    : SC-200 Study Repo
+//
+// Descripción:
+//   Detecta cuando un atacante borra logs de eventos para eliminar
+//   evidencia. Los Event IDs clave son 1102 (Security log borrado)
+//   y 104 (System log borrado). También detecta uso de wevtutil
+//   y PowerShell para borrar logs.
+// ============================================================
+
+// ── Query 1: Logs de seguridad borrados (Event ID 1102 y 104) ──
+SecurityEvent
+| where TimeGenerated > ago(30d)
+| where EventID in (1102, 104)
+| extend
+    LogType = iff(EventID == 1102, "Security Log", "System Log"),
+    IsHighRisk = true
+| project
+    TimeGenerated,
+    Computer,
+    Account,
+    LogType,
+    EventID,
+    Activity
+| order by TimeGenerated desc
+
+// ── Query 2: wevtutil usado para borrar logs ──
+DeviceProcessEvents
+| where TimeGenerated > ago(7d)
+| where FileName =~ "wevtutil.exe"
+| where ProcessCommandLine has_any ("cl ", "clear-log", "/c:")
+| project
+    TimeGenerated,
+    DeviceName,
+    AccountName,
+    ProcessCommandLine,
+    InitiatingProcessFileName,
+    InitiatingProcessCommandLine
+
+// ── Query 3: PowerShell borrando logs ──
+// DeviceProcessEvents
+// | where TimeGenerated > ago(7d)
+// | where FileName in~ ("powershell.exe", "pwsh.exe")
+// | where ProcessCommandLine has_any (
+//     "Clear-EventLog",
+//     "Remove-EventLog",
+//     "wevtutil"
+// )
+// | project TimeGenerated, DeviceName, AccountName, ProcessCommandLine

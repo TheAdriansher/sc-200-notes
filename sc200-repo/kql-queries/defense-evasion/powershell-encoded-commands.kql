@@ -1,0 +1,60 @@
+// ============================================================
+// PowerShell con Comandos Codificados / Ofuscados
+// ============================================================
+// Tabla(s) : DeviceProcessEvents, SecurityEvent
+// MITRE    : T1027 — Obfuscated Files or Information
+//            T1059.001 — Command and Scripting: PowerShell
+// Táctica  : Evasión de Defensa (TA0005), Ejecución (TA0002)
+// Autor    : SC-200 Study Repo
+//
+// Descripción:
+//   Detecta PowerShell ejecutado con comandos codificados en
+//   Base64 (-EncodedCommand), flags de bypass, scripts
+//   descargados desde internet (download cradles) y ejecución
+//   sin ventana visible.
+// ============================================================
+
+// ── Query 1: Flags sospechosos en PowerShell ──
+DeviceProcessEvents
+| where TimeGenerated > ago(7d)
+| where FileName in~ ("powershell.exe", "pwsh.exe")
+| extend CmdLower = tolower(ProcessCommandLine)
+| extend
+    HasEncodedCmd = CmdLower has_any ("-encodedcommand", "-enc ", "-ec "),
+    HasBypass = CmdLower has_any ("-executionpolicy bypass", "-ep bypass", "bypass"),
+    HasHidden = CmdLower has_any ("-windowstyle hidden", "-w hidden", "-noexit"),
+    HasDownload = CmdLower has_any (
+        "downloadstring", "downloadfile", "webclient",
+        "invoke-webrequest", "iwr ", "curl ", "wget "
+    ),
+    HasIEX = CmdLower has_any ("iex ", "invoke-expression", "[system.text.encoding]"),
+    HasReflection = CmdLower has "reflection.assembly"
+| where HasEncodedCmd or HasDownload or HasIEX or HasReflection
+| extend SuspicionScore =
+    toint(HasEncodedCmd) +
+    toint(HasBypass) +
+    toint(HasHidden) +
+    toint(HasDownload) +
+    toint(HasIEX) +
+    toint(HasReflection)
+| project
+    TimeGenerated,
+    DeviceName,
+    AccountName,
+    ProcessCommandLine,
+    InitiatingProcessFileName,
+    SuspicionScore,
+    HasEncodedCmd, HasBypass, HasHidden, HasDownload, HasIEX
+| where SuspicionScore >= 2
+| order by SuspicionScore desc, TimeGenerated desc
+
+// ── Query 2: Decodificar Base64 inline en KQL ──
+// Útil para ver qué hace el comando codificado directamente en Sentinel
+DeviceProcessEvents
+| where TimeGenerated > ago(1d)
+| where FileName in~ ("powershell.exe", "pwsh.exe")
+| where ProcessCommandLine has_any ("-EncodedCommand", "-enc ")
+| extend EncodedPart = extract(@"(?i)(?:-EncodedCommand|-enc|-ec)\s+([A-Za-z0-9+/=]+)", 1, ProcessCommandLine)
+| extend DecodedCommand = base64_decode_tostring(EncodedPart)
+| project TimeGenerated, DeviceName, AccountName, EncodedPart, DecodedCommand
+| where isnotempty(DecodedCommand)

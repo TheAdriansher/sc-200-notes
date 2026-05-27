@@ -1,0 +1,57 @@
+// ============================================================
+// Uso de Herramientas de Administración Remota (Movimiento Lateral)
+// ============================================================
+// Tabla(s) : DeviceProcessEvents, DeviceNetworkEvents
+// MITRE    : T1021 — Remote Services (T1021.002 SMB/PsExec)
+//            T1570 — Lateral Tool Transfer
+// Táctica  : Movimiento Lateral (TA0008)
+// Autor    : SC-200 Study Repo
+//
+// Descripción:
+//   Detecta el uso de PsExec, WMIC remoto, WinRM y otras
+//   herramientas de administración remota que los atacantes
+//   usan para moverse lateralmente dentro de la red.
+// ============================================================
+
+// ── Query 1: PsExec y herramientas Sysinternals usadas de forma inusual ──
+DeviceProcessEvents
+| where TimeGenerated > ago(7d)
+| where FileName has_any ("psexec", "psexesvc") or
+    (FileName =~ "cmd.exe" and ProcessCommandLine has @"\\ADMIN$")
+| extend IsPsExecSvc = FileName =~ "PSEXESVC.exe"  // Servicio creado en el destino
+| project
+    TimeGenerated,
+    DeviceName,
+    AccountName,
+    FileName,
+    ProcessCommandLine,
+    InitiatingProcessFileName,
+    IsPsExecSvc
+| order by TimeGenerated desc
+
+// ── Query 2: WMIC para ejecución remota ──
+DeviceProcessEvents
+| where TimeGenerated > ago(7d)
+| where FileName =~ "wmic.exe"
+| where ProcessCommandLine has_any ("/node:", "process call create", "os get")
+| where ProcessCommandLine !has "localhost" and ProcessCommandLine !has "127.0.0.1"
+| project
+    TimeGenerated,
+    DeviceName,
+    AccountName,
+    ProcessCommandLine,
+    InitiatingProcessFileName
+
+// ── Query 3: WinRM / PowerShell Remoting ──
+// DeviceNetworkEvents
+// | where TimeGenerated > ago(7d)
+// | where RemotePort in (5985, 5986)  // HTTP y HTTPS WinRM
+// | where InitiatingProcessFileName !in~ ("svchost.exe", "wsmprovhost.exe")
+// | project TimeGenerated, DeviceName, RemoteIP, RemotePort, InitiatingProcessFileName
+
+// ── Query 4: Creación de servicio remoto (técnica clásica de PtH/PsExec) ──
+// SecurityEvent
+// | where TimeGenerated > ago(7d)
+// | where EventID == 7045  // Nuevo servicio instalado
+// | where ServiceFileName has_any ("cmd.exe", "powershell", "PSEXESVC")
+// | project TimeGenerated, Computer, ServiceName, ServiceFileName, AccountName

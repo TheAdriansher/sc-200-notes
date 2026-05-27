@@ -1,0 +1,58 @@
+// ============================================================
+// Detección de Persistencia via Registro de Windows (Run Keys)
+// ============================================================
+// Tabla(s) : DeviceRegistryEvents, SecurityEvent
+// MITRE    : T1547.001 — Boot or Logon Autostart: Registry Run Keys
+// Táctica  : Persistencia (TA0003)
+// Autor    : SC-200 Study Repo
+//
+// Descripción:
+//   Detecta escrituras en claves de registro comúnmente usadas
+//   para persistencia: HKCU\Run, HKLM\Run y variantes.
+//   Filtra procesos legítimos para reducir falsos positivos.
+// ============================================================
+
+// ── Query 1: Escrituras en Run Keys (Defender for Endpoint) ──
+DeviceRegistryEvents
+| where TimeGenerated > ago(7d)
+| where ActionType == "RegistryValueSet"
+| where RegistryKey has_any (
+    @"SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+    @"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce",
+    @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run",
+    @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon",
+    @"SYSTEM\CurrentControlSet\Services"
+)
+// Excluir procesos legítimos conocidos (ajusta según tu entorno)
+| where InitiatingProcessFileName !in~ (
+    "msiexec.exe",
+    "setup.exe",
+    "install.exe",
+    "MicrosoftEdgeUpdate.exe",
+    "OneDriveSetup.exe"
+)
+| extend
+    IsSuspiciousValue = RegistryValueData has_any (
+        "powershell", "cmd /c", "wscript", "mshta", "rundll32", "regsvr32"
+    ),
+    IsHKCU = RegistryKey startswith "HKEY_CURRENT_USER" or RegistryKey startswith @"\REGISTRY\USER"
+| project
+    TimeGenerated,
+    DeviceName,
+    AccountName,
+    RegistryKey,
+    RegistryValueName,
+    RegistryValueData,
+    InitiatingProcessFileName,
+    InitiatingProcessCommandLine,
+    IsSuspiciousValue,
+    IsHKCU
+| order by IsSuspiciousValue desc, TimeGenerated desc
+
+// ── Query 2: Winlogon Userinit/Shell hijacking ──
+// DeviceRegistryEvents
+// | where TimeGenerated > ago(7d)
+// | where RegistryKey has "Winlogon"
+// | where RegistryValueName in~ ("Userinit", "Shell")
+// | where RegistryValueData !has "userinit.exe" or RegistryValueData has ","
+// | project TimeGenerated, DeviceName, AccountName, RegistryValueName, RegistryValueData

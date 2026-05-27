@@ -1,0 +1,64 @@
+// ============================================================
+// Inicios de Sesión desde IP Anónima o TOR
+// ============================================================
+// Tabla(s) : SigninLogs, AADNonInteractiveUserSignInLogs
+// MITRE    : T1078 — Valid Accounts
+// Táctica  : Acceso Inicial (TA0001), Persistencia (TA0003)
+// Autor    : SC-200 Study Repo
+//
+// Descripción:
+//   Detecta inicios de sesión de Azure AD/Entra ID donde la IP
+//   fue identificada como anónima, proxy, TOR o VPN por
+//   Microsoft. También busca inicios en ubicaciones inusuales
+//   (impossible travel).
+// ============================================================
+
+// ── Query 1: Sign-ins con IP anónima / riesgo alto ──
+SigninLogs
+| where TimeGenerated > ago(7d)
+| where RiskLevelDuringSignIn in ("high", "medium")
+    or RiskEventTypes_V2 has_any (
+        "anonymizedIPAddress",
+        "maliciousIPAddress",
+        "unfamiliarFeatures",
+        "investigationsThreatIntelligence"
+    )
+| extend
+    City = tostring(LocationDetails.city),
+    Country = tostring(LocationDetails.countryOrRegion),
+    IsAnonymousIP = RiskEventTypes_V2 has "anonymizedIPAddress"
+| project
+    TimeGenerated,
+    UserPrincipalName,
+    IPAddress,
+    City,
+    Country,
+    AppDisplayName,
+    AuthenticationRequirement,
+    RiskLevelDuringSignIn,
+    RiskEventTypes_V2,
+    ResultType,
+    IsAnonymousIP
+| order by TimeGenerated desc
+
+// ── Query 2: Impossible Travel — mismo usuario, dos países en <1 hora ──
+SigninLogs
+| where TimeGenerated > ago(7d)
+| where ResultType == 0  // Solo exitosos
+| extend Country = tostring(LocationDetails.countryOrRegion)
+| summarize
+    Countries = make_set(Country),
+    IPs = make_set(IPAddress),
+    SigninTimes = make_list(TimeGenerated)
+    by UserPrincipalName, bin(TimeGenerated, 1h)
+| where array_length(Countries) > 1
+| project TimeGenerated, UserPrincipalName, Countries, IPs
+
+// ── Query 3: Sign-ins exitosos fuera de horario laboral (8am-6pm) ──
+// SigninLogs
+// | where TimeGenerated > ago(7d)
+// | where ResultType == 0
+// | extend Hour = datetime_part("Hour", TimeGenerated)
+// | where Hour < 8 or Hour > 18
+// | summarize Count = count() by UserPrincipalName, bin(TimeGenerated, 1d)
+// | where Count > 3

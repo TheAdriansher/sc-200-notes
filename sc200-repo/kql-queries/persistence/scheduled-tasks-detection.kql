@@ -1,0 +1,78 @@
+// ============================================================
+// Detección de Tareas Programadas Sospechosas
+// ============================================================
+// Tabla(s) : SecurityEvent, DeviceProcessEvents
+// MITRE    : T1053.005 — Scheduled Task/Job: Scheduled Task
+// Táctica  : Persistencia (TA0003), Ejecución (TA0002)
+// Autor    : SC-200 Study Repo
+//
+// Descripción:
+//   Detecta la creación de tareas programadas usando schtasks.exe
+//   con argumentos sospechosos como PowerShell oculto, comandos
+//   codificados o ejecución con privilegios SYSTEM/NETWORK SERVICE.
+// ============================================================
+
+// ── Query 1: Creación de tarea programada con PowerShell oculto ──
+// Busca en DeviceProcessEvents (Defender for Endpoint)
+DeviceProcessEvents
+| where TimeGenerated > ago(7d)
+| where FileName =~ "schtasks.exe"
+| where ProcessCommandLine has_any (
+    "powershell",
+    "cmd /c",
+    "wscript",
+    "cscript",
+    "mshta",
+    "regsvr32",
+    "rundll32"
+)
+| where ProcessCommandLine has_any (
+    "/create",
+    "-create"
+)
+| extend
+    IsHidden = ProcessCommandLine has_any ("-WindowStyle Hidden", "-W Hidden", "-NonInteractive"),
+    IsEncoded = ProcessCommandLine has_any ("-EncodedCommand", "-enc ", "-ec "),
+    RunAsSystem = ProcessCommandLine has_any ("/ru SYSTEM", "/ru \"NT AUTHORITY\\SYSTEM\"")
+| project
+    TimeGenerated,
+    DeviceName,
+    AccountName,
+    ProcessCommandLine,
+    InitiatingProcessFileName,
+    InitiatingProcessCommandLine,
+    IsHidden,
+    IsEncoded,
+    RunAsSystem
+| order by TimeGenerated desc
+
+// ── Query 2: Usando SecurityEvent (Windows Event Logs) ──
+// Event ID 4698 = Tarea programada creada
+// Requiere auditoría de Object Access habilitada
+// SecurityEvent
+// | where TimeGenerated > ago(7d)
+// | where EventID == 4698
+// | extend TaskXml = tostring(EventData)
+// | parse TaskXml with * '<Command>' Command '</Command>' *
+// | parse TaskXml with * '<Arguments>' Arguments '</Arguments>' *
+// | where Command has_any ("powershell", "cmd", "wscript", "mshta")
+// | project TimeGenerated, Computer, SubjectUserName, TaskName, Command, Arguments
+// | order by TimeGenerated desc
+
+// ── Query 3: Correlación — tarea creada Y proceso hijo sospechoso ──
+let SuspiciousTasks = DeviceProcessEvents
+| where TimeGenerated > ago(1d)
+| where FileName =~ "schtasks.exe" and ProcessCommandLine has "/create"
+| project TaskCreationTime = TimeGenerated, DeviceId, DeviceName, CreatingUser = AccountName;
+DeviceProcessEvents
+| where TimeGenerated > ago(1d)
+| where InitiatingProcessFileName =~ "taskeng.exe" or InitiatingProcessFileName =~ "svchost.exe"
+| where FileName in~ ("powershell.exe", "cmd.exe", "wscript.exe", "mshta.exe")
+| join kind=inner SuspiciousTasks on DeviceId
+| where TimeGenerated between (TaskCreationTime .. (TaskCreationTime + 1h))
+| project
+    TimeGenerated,
+    DeviceName,
+    CreatingUser,
+    ChildProcess = FileName,
+    ChildCommandLine = ProcessCommandLine

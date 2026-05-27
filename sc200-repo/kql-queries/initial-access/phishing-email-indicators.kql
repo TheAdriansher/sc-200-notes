@@ -1,0 +1,72 @@
+// ============================================================
+// Indicadores de Phishing en Correo Electrónico
+// ============================================================
+// Tabla(s) : EmailEvents, EmailAttachmentInfo, EmailUrlInfo
+//            OfficeActivity, CloudAppEvents
+// MITRE    : T1566 — Phishing (T1566.001 Spearphishing Attachment,
+//                               T1566.002 Spearphishing Link)
+// Táctica  : Acceso Inicial (TA0001)
+// Autor    : SC-200 Study Repo
+//
+// Descripción:
+//   Detecta correos con indicadores de phishing: archivos adjuntos
+//   peligrosos, URLs maliciosas, suplantación de dominio (spoofing)
+//   y correos de remitentes recién vistos.
+// ============================================================
+
+// ── Query 1: Adjuntos con extensiones peligrosas ──
+EmailAttachmentInfo
+| where TimeGenerated > ago(7d)
+| where FileType has_any (
+    "exe", "dll", "vbs", "js", "hta", "bat", "cmd",
+    "ps1", "lnk", "iso", "img", "docm", "xlsm", "xls"
+)
+| join kind=inner EmailEvents on NetworkMessageId
+| where DeliveryAction != "Blocked"  // Solo correos que llegaron
+| project
+    TimeGenerated,
+    SenderFromAddress,
+    SenderIPv4,
+    RecipientEmailAddress,
+    Subject,
+    FileName,
+    FileType,
+    SHA256,
+    DeliveryAction,
+    ThreatTypes
+
+// ── Query 2: URLs sospechosas en correos (recién registradas o IP directa) ──
+// EmailUrlInfo
+// | where TimeGenerated > ago(7d)
+// | where Url matches regex @"https?://\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}"  // IP directa
+//     or UrlDomain has_any (".xyz", ".top", ".tk", ".ml", ".ga", ".cf")       // TLDs abusados
+// | join kind=inner EmailEvents on NetworkMessageId
+// | project TimeGenerated, SenderFromAddress, RecipientEmailAddress, Subject, Url, UrlDomain
+
+// ── Query 3: Domain spoofing — remitente similar a dominio legítimo ──
+// Ajusta "tuempresa.com" con tu dominio real
+let LegitDomain = "tuempresa.com";
+EmailEvents
+| where TimeGenerated > ago(7d)
+| where SenderFromDomain != LegitDomain
+| where SenderFromDomain has_any (
+    replace_string(LegitDomain, ".", "-"),  // tuempresa-com
+    strcat("mail.", LegitDomain),
+    strcat("no-reply.", LegitDomain)
+)
+    or SenderFromAddress endswith strcat("@", replace_string(LegitDomain, "o", "0"))  // t0empresa.com
+| project
+    TimeGenerated,
+    SenderFromAddress,
+    SenderFromDomain,
+    RecipientEmailAddress,
+    Subject,
+    DeliveryAction
+
+// ── Query 4: Primer correo de este remitente (posible recon / primer contacto) ──
+// EmailEvents
+// | where TimeGenerated > ago(30d)
+// | summarize FirstSeen = min(TimeGenerated), Count = count() by SenderFromAddress
+// | where FirstSeen > ago(7d) and Count == 1
+// | join kind=inner EmailEvents on SenderFromAddress
+// | project FirstSeen, SenderFromAddress, RecipientEmailAddress, Subject
